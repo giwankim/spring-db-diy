@@ -7,7 +7,9 @@ import com.diy.framework.beans.factory.BeanScanner;
 import com.diy.framework.beans.factory.ConfigurationClassBeanDefinition;
 import com.diy.framework.context.annotation.Bean;
 import com.diy.framework.context.annotation.Component;
-
+import com.diy.framework.transaction.PlatformTransactionManager;
+import com.diy.framework.transaction.annotation.Transactional;
+import com.diy.framework.transaction.interceptor.TransactionInterceptor;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
@@ -19,6 +21,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import net.sf.cglib.proxy.Callback;
+import net.sf.cglib.proxy.Dispatcher;
+import net.sf.cglib.proxy.Enhancer;
+import net.sf.cglib.proxy.NoOp;
 
 /**
  * 아주 단순한 DI 컨테이너.
@@ -64,8 +70,8 @@ public class ApplicationContext implements BeanFactory {
         }
 
         if (names.size() > 1) {
-            throw new IllegalStateException("같은 타입의 빈이 여러 개입니다. type=" + requiredType.getName()
-                    + ", beans=" + String.join(", ", names));
+            throw new IllegalStateException(
+                    "같은 타입의 빈이 여러 개입니다. type=" + requiredType.getName() + ", beans=" + String.join(", ", names));
         }
 
         return requiredType.cast(beans.get(names.iterator().next()));
@@ -75,8 +81,7 @@ public class ApplicationContext implements BeanFactory {
     public <T> Map<String, T> getBeansOfType(final Class<T> type) {
         final Map<String, T> result = new LinkedHashMap<>();
 
-        beanNamesByType.getOrDefault(type, Set.of())
-                .forEach(name -> result.put(name, type.cast(beans.get(name))));
+        beanNamesByType.getOrDefault(type, Set.of()).forEach(name -> result.put(name, type.cast(beans.get(name))));
 
         return result;
     }
@@ -86,7 +91,8 @@ public class ApplicationContext implements BeanFactory {
 
         Arrays.stream(beanClass.getDeclaredMethods())
                 .filter(method -> method.isAnnotationPresent(Bean.class))
-                .forEach(method -> beanDefinitions.add(new ConfigurationClassBeanDefinition(method, beanClass.getSimpleName())));
+                .forEach(method ->
+                        beanDefinitions.add(new ConfigurationClassBeanDefinition(method, beanClass.getSimpleName())));
     }
 
     private void createBeans() {
@@ -105,7 +111,11 @@ public class ApplicationContext implements BeanFactory {
 
         try {
             final Object[] arguments = resolveArguments(beanDefinition.getArgumentTypes());
-            final Object bean = instantiate(beanDefinition, factoryMethod, arguments);
+            Object bean = instantiate(beanDefinition, factoryMethod, arguments);
+
+            if (isTransactional(bean.getClass())) {
+                bean = createTransactionalProxy(bean, beanDefinition.getArgumentTypes(), arguments);
+            }
 
             registerBean(beanDefinition.getBeanName(), bean);
 
@@ -115,7 +125,43 @@ public class ApplicationContext implements BeanFactory {
         }
     }
 
-    private Object instantiate(final BeanDefinition beanDefinition, final Executable factoryMethod, final Object[] arguments) throws Exception {
+    private Object createTransactionalProxy(
+            final Object bean, final List<Class<?>> argumentTypes, final Object[] arguments) {
+        PlatformTransactionManager transactionManager =
+                (PlatformTransactionManager) resolveBean(PlatformTransactionManager.class);
+
+        Enhancer enhancer = new Enhancer();
+        enhancer.setSuperclass(bean.getClass());
+        enhancer.setCallbacks(new Callback[] {
+            NoOp.INSTANCE, (Dispatcher) () -> bean, new TransactionInterceptor(bean, transactionManager)
+        });
+        enhancer.setCallbackFilter(method -> {
+            if (method.getDeclaringClass() == Object.class) {
+                return 0;
+            }
+            return isTransactional(bean.getClass(), method) ? 2 : 1;
+        });
+        return enhancer.create(argumentTypes.toArray(Class<?>[]::new), arguments);
+    }
+
+    private static boolean isTransactional(final Class<?> beanClass) {
+        return Arrays.stream(beanClass.getMethods()).anyMatch(method -> isTransactional(beanClass, method));
+    }
+
+    private static boolean isTransactional(final Class<?> beanClass, final Method method) {
+        return method.isAnnotationPresent(Transactional.class) || beanClass.isAnnotationPresent(Transactional.class);
+    }
+
+    private Object resolveBean(final Class<?> type) {
+        final BeanDefinition beanDefinition = findByType(type);
+        return isCreated(beanDefinition.getBeanName())
+                ? getBean(beanDefinition.getBeanName())
+                : createBean(beanDefinition);
+    }
+
+    private Object instantiate(
+            final BeanDefinition beanDefinition, final Executable factoryMethod, final Object[] arguments)
+            throws Exception {
         if (beanDefinition.getFactoryBeanName() == null) {
             return ((Constructor<?>) factoryMethod).newInstance(arguments);
         }
@@ -134,12 +180,7 @@ public class ApplicationContext implements BeanFactory {
     }
 
     private Object[] resolveArguments(final List<Class<?>> argumentTypes) {
-        return argumentTypes.stream()
-                .map(this::findByType)
-                .map(beanDefinition -> isCreated(beanDefinition.getBeanName())
-                        ? getBean(beanDefinition.getBeanName())
-                        : createBean(beanDefinition))
-                .toArray();
+        return argumentTypes.stream().map(this::resolveBean).toArray();
     }
 
     /**
@@ -185,7 +226,9 @@ public class ApplicationContext implements BeanFactory {
         beans.put(beanName, bean);
 
         collectTypes(bean.getClass())
-                .forEach(type -> beanNamesByType.computeIfAbsent(type, key -> new HashSet<>()).add(beanName));
+                .forEach(type -> beanNamesByType
+                        .computeIfAbsent(type, key -> new HashSet<>())
+                        .add(beanName));
     }
 
     /** 빈을 상위 클래스와 인터페이스로도 찾을 수 있도록 전부 모아둔다. */

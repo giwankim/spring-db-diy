@@ -2,42 +2,32 @@ package com.diy.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
-import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.spy;
 
 import com.diy.framework.context.ApplicationContext;
+import com.diy.framework.dao.DataAccessException;
 import com.diy.framework.jdbc.datasource.DataSource;
-import com.diy.framework.transaction.PlatformTransactionManager;
-import com.diy.framework.transaction.interceptor.TransactionInterceptor;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Statement;
-import net.sf.cglib.proxy.Enhancer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 class MemberServiceTest {
     MemberService memberService;
     MemberRepository memberRepository;
-    PlatformTransactionManager transactionManager;
+    DataSource dataSource;
 
     @BeforeEach
     void setUp() throws SQLException {
         ApplicationContext context = new ApplicationContext("com.diy.app");
         context.initialize();
 
-        MemberService target = context.getBean(MemberService.class);
-        transactionManager = context.getBean(PlatformTransactionManager.class);
+        memberService = context.getBean(MemberService.class);
         memberRepository = context.getBean(MemberRepository.class);
+        dataSource = context.getBean(DataSource.class);
 
-        memberService = createProxy(target, transactionManager, memberRepository);
-
-        DataSource dataSource = context.getBean(DataSource.class);
-        try (Connection connection = dataSource.getConnection();
-                Statement statement = connection.createStatement()) {
-            statement.execute("runscript from 'classpath:/schema.sql'");
-        }
+        execute("runscript from 'classpath:/schema.sql'");
     }
 
     @Test
@@ -54,32 +44,26 @@ class MemberServiceTest {
     }
 
     @Test
-    void transferRollsBack() {
+    void transferRollsBack() throws SQLException {
         memberRepository.save(new Member("memberA", 1000));
-        memberRepository.save(new Member("ex", 2000));
+        memberRepository.save(new Member("memberB", 2000));
+        execute("alter table member add constraint money_limit check (money <= 2000)");
 
-        MemberRepository failingMemberRepository = spy(memberRepository);
-        doThrow(IllegalStateException.class)
-                .when(failingMemberRepository)
-                .update(argThat(m -> m.getMemberId().equals("ex")));
-        memberService =
-                createProxy(new MemberService(failingMemberRepository), transactionManager, failingMemberRepository);
-
-        assertThatExceptionOfType(IllegalStateException.class)
-                .isThrownBy(() -> memberService.transfer("memberA", "ex", 500));
+        // memberA -> 500 succeeds, then memberB -> 2500 violates the constraint
+        assertThatExceptionOfType(DataAccessException.class)
+                .isThrownBy(() -> memberService.transfer("memberA", "memberB", 500))
+                .withCauseInstanceOf(SQLIntegrityConstraintViolationException.class);
 
         assertThat(memberRepository.findById("memberA"))
                 .hasValueSatisfying(m -> assertThat(m.getMoney()).isEqualTo(1000));
-        assertThat(memberRepository.findById("ex"))
+        assertThat(memberRepository.findById("memberB"))
                 .hasValueSatisfying(m -> assertThat(m.getMoney()).isEqualTo(2000));
     }
 
-    private static MemberService createProxy(
-            MemberService target, PlatformTransactionManager transactionManager, MemberRepository memberRepository) {
-        Enhancer enhancer = new Enhancer();
-        enhancer.setSuperclass(MemberService.class);
-        enhancer.setCallback(new TransactionInterceptor(target, transactionManager));
-        return (MemberService)
-                enhancer.create(new Class<?>[] {MemberRepository.class}, new Object[] {memberRepository});
+    private void execute(String sql) throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute(sql);
+        }
     }
 }

@@ -16,6 +16,14 @@ public class DataSourceTransactionManager implements PlatformTransactionManager 
 
     @Override
     public TransactionStatus getTransaction() {
+        Connection existing = (Connection) TransactionSynchronizationManager.getResource(dataSource);
+        if (existing != null) {
+            return new DataSourceTransactionStatus(existing, false);
+        }
+        return startTransaction();
+    }
+
+    private TransactionStatus startTransaction() {
         Connection con;
         try {
             con = dataSource.getConnection();
@@ -29,12 +37,18 @@ public class DataSourceTransactionManager implements PlatformTransactionManager 
             throw new TransactionException("Could not begin JDBC transaction", e);
         }
         TransactionSynchronizationManager.bindResource(dataSource, con);
-        return new DataSourceTransactionStatus(con);
+        return new DataSourceTransactionStatus(con, true);
     }
 
     @Override
     public void commit(TransactionStatus status) {
-        Connection con = ((DataSourceTransactionStatus) status).connection();
+        DataSourceTransactionStatus txStatus = (DataSourceTransactionStatus) status;
+
+        if (!txStatus.newTransaction()) {
+            return;
+        }
+
+        Connection con = txStatus.connection();
         try {
             con.commit();
         } catch (SQLException e) {
@@ -46,7 +60,13 @@ public class DataSourceTransactionManager implements PlatformTransactionManager 
 
     @Override
     public void rollback(TransactionStatus status) {
-        Connection con = ((DataSourceTransactionStatus) status).connection();
+        DataSourceTransactionStatus txStatus = (DataSourceTransactionStatus) status;
+
+        if (!txStatus.newTransaction()) {
+            return;
+        }
+
+        Connection con = txStatus.connection();
         try {
             con.rollback();
         } catch (SQLException e) {
@@ -65,5 +85,6 @@ public class DataSourceTransactionManager implements PlatformTransactionManager 
         DataSourceUtils.releaseConnection(con, dataSource);
     }
 
-    private record DataSourceTransactionStatus(Connection connection) implements TransactionStatus {}
+    private record DataSourceTransactionStatus(Connection connection, boolean newTransaction)
+            implements TransactionStatus {}
 }

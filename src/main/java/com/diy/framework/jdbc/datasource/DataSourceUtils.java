@@ -7,7 +7,7 @@ import java.sql.SQLException;
 
 public abstract class DataSourceUtils {
     public static Connection getConnection(DataSource dataSource) {
-        Connection boundConnection = TransactionSynchronizationManager.getResource(dataSource);
+        Connection boundConnection = (Connection) TransactionSynchronizationManager.getResource(dataSource);
         if (boundConnection != null) {
             return boundConnection;
         }

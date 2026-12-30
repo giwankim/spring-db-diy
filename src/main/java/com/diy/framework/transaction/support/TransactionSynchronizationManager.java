@@ -1,39 +1,40 @@
 package com.diy.framework.transaction.support;
 
-import com.diy.framework.jdbc.datasource.DataSource;
-import java.sql.Connection;
 import java.util.HashMap;
 import java.util.Map;
 
 public abstract class TransactionSynchronizationManager {
-    private static final ThreadLocal<Map<DataSource, Connection>> resources = new ThreadLocal<>();
+    private static final ThreadLocal<Map<Object, Object>> resources = new ThreadLocal<>();
 
-    public static Connection getResource(DataSource dataSource) {
-        Map<DataSource, Connection> map = resources.get();
+    public static Object getResource(Object key) {
+        Map<Object, Object> map = resources.get();
         if (map == null) {
             return null;
         }
-        return map.get(dataSource);
+        return map.get(key);
     }
 
-    public static void bindResource(DataSource dataSource, Connection con) {
-        Map<DataSource, Connection> map = resources.get();
+    public static void bindResource(Object key, Object value) {
+        Map<Object, Object> map = resources.get();
         if (map == null) {
             map = new HashMap<>();
             resources.set(map);
         }
-        map.put(dataSource, con);
+        Object oldValue = map.put(key, value);
+        if (oldValue != null) {
+            throw new IllegalStateException("Already value [" + oldValue + "] for key [" + key + "] bound to thread");
+        }
     }
 
-    public static Connection unbindResource(DataSource dataSource) {
-        Map<DataSource, Connection> map = resources.get();
+    public static Object unbindResource(Object key) {
+        Map<Object, Object> map = resources.get();
         if (map == null) {
             return null;
         }
-        Connection con = map.remove(dataSource);
+        Object value = map.remove(key);
         if (map.isEmpty()) {
             resources.remove();
         }
-        return con;
+        return value;
     }
 }

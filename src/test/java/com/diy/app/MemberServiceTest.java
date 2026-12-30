@@ -10,6 +10,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Statement;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -58,6 +59,25 @@ class MemberServiceTest {
                 .hasValueSatisfying(m -> assertThat(m.getMoney()).isEqualTo(1000));
         assertThat(memberRepository.findById("memberB"))
                 .hasValueSatisfying(m -> assertThat(m.getMoney()).isEqualTo(2000));
+    }
+
+    @Test
+    void join() {
+        memberService.join("memberA");
+
+        Optional<Member> found = memberRepository.findById("memberA");
+        assertThat(found).hasValueSatisfying(m -> assertThat(m.getMoney()).isEqualTo(100));
+    }
+
+    @Test
+    void joinRollsBackWhenPointGrantFails() throws SQLException {
+        execute("alter table member add constraint money_limit check (money < 100)");
+
+        assertThatExceptionOfType(DataAccessException.class)
+                .isThrownBy(() -> memberService.join("memberA"))
+                .withCauseInstanceOf(SQLIntegrityConstraintViolationException.class);
+
+        assertThat(memberRepository.findById("memberA")).isEmpty();
     }
 
     private void execute(String sql) throws SQLException {

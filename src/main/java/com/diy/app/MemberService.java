@@ -6,9 +6,11 @@ import com.diy.framework.transaction.annotation.Transactional;
 @Component
 public class MemberService {
     private final MemberRepository memberRepository;
+    private final PointService pointService;
 
-    public MemberService(MemberRepository memberRepository) {
+    public MemberService(MemberRepository memberRepository, PointService pointService) {
         this.memberRepository = memberRepository;
+        this.pointService = pointService;
     }
 
     @Transactional
@@ -17,5 +19,11 @@ public class MemberService {
         Member to = memberRepository.findById(toId).orElseThrow();
         memberRepository.update(new Member(fromId, from.getMoney() - amount));
         memberRepository.update(new Member(toId, to.getMoney() + amount));
+    }
+
+    @Transactional
+    public void join(String memberId) {
+        memberRepository.save(new Member(memberId, 0));
+        pointService.grant(memberId, 100);
     }
 }

@@ -16,7 +16,7 @@ public class DataSourceTransactionManager implements PlatformTransactionManager 
 
     @Override
     public TransactionStatus getTransaction() {
-        Connection existing = (Connection) TransactionSynchronizationManager.getResource(dataSource);
+        ConnectionHolder existing = (ConnectionHolder) TransactionSynchronizationManager.getResource(dataSource);
         if (existing != null) {
             return new DataSourceTransactionStatus(existing, false);
         }
@@ -36,8 +36,9 @@ public class DataSourceTransactionManager implements PlatformTransactionManager 
             DataSourceUtils.releaseConnection(con, dataSource);
             throw new TransactionException("Could not begin JDBC transaction", e);
         }
-        TransactionSynchronizationManager.bindResource(dataSource, con);
-        return new DataSourceTransactionStatus(con, true);
+        ConnectionHolder conHolder = new ConnectionHolder(con);
+        TransactionSynchronizationManager.bindResource(dataSource, conHolder);
+        return new DataSourceTransactionStatus(conHolder, true);
     }
 
     @Override
@@ -48,7 +49,12 @@ public class DataSourceTransactionManager implements PlatformTransactionManager 
             return;
         }
 
-        Connection con = txStatus.connection();
+        if (txStatus.connectionHolder().isRollbackOnly()) {
+            rollback(status);
+            throw new TransactionException("Transaction rolled back because it has been marked as rollback-only");
+        }
+
+        Connection con = txStatus.connectionHolder().getConnection();
         try {
             con.commit();
         } catch (SQLException e) {
@@ -63,10 +69,11 @@ public class DataSourceTransactionManager implements PlatformTransactionManager 
         DataSourceTransactionStatus txStatus = (DataSourceTransactionStatus) status;
 
         if (!txStatus.newTransaction()) {
+            txStatus.connectionHolder().setRollbackOnly();
             return;
         }
 
-        Connection con = txStatus.connection();
+        Connection con = txStatus.connectionHolder().getConnection();
         try {
             con.rollback();
         } catch (SQLException e) {
@@ -85,6 +92,6 @@ public class DataSourceTransactionManager implements PlatformTransactionManager 
         DataSourceUtils.releaseConnection(con, dataSource);
     }
 
-    private record DataSourceTransactionStatus(Connection connection, boolean newTransaction)
+    private record DataSourceTransactionStatus(ConnectionHolder connectionHolder, boolean newTransaction)
             implements TransactionStatus {}
 }

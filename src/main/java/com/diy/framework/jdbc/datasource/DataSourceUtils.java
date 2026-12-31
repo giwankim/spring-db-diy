@@ -7,9 +7,9 @@ import java.sql.SQLException;
 
 public abstract class DataSourceUtils {
     public static Connection getConnection(DataSource dataSource) {
-        Connection boundConnection = (Connection) TransactionSynchronizationManager.getResource(dataSource);
-        if (boundConnection != null) {
-            return boundConnection;
+        ConnectionHolder conHolder = (ConnectionHolder) TransactionSynchronizationManager.getResource(dataSource);
+        if (conHolder != null) {
+            return conHolder.getConnection();
         }
         try {
             return dataSource.getConnection();
@@ -19,7 +19,8 @@ public abstract class DataSourceUtils {
     }
 
     public static void releaseConnection(Connection con, DataSource dataSource) {
-        if (con == TransactionSynchronizationManager.getResource(dataSource)) {
+        ConnectionHolder conHolder = (ConnectionHolder) TransactionSynchronizationManager.getResource(dataSource);
+        if (conHolder != null && conHolder.getConnection() == con) {
             return;
         }
         try {
